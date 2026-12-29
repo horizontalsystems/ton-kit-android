@@ -51,6 +51,9 @@ class TransactionSigner(private val api: IApi) {
         if (address != null && TonKit.address(publicKey) != address) throw TonKit.SignError.SignerMismatch
 
         val walletEntity = walletEntity(PublicKeyEd25519(publicKey))
+        // A request that names its sender is signed only for that wallet
+        val from = request.fromAccountId
+        if (from != null && !from.equals(walletEntity.accountId, ignoreCase = true)) throw TonKit.SignError.SignerMismatch
 
         val seqno = api.getAccountSeqno(walletEntity.accountId)
         val data = messageBody(

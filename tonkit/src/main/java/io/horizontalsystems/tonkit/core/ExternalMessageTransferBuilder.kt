@@ -49,11 +49,15 @@ internal object ExternalMessageTransferBuilder {
         SignatureVerifier.validate(publicKey)
 
         val hash = signingHash(transfer)
-        val signature = signer.sign(hash.copyOf()).copyOf()
-        SignatureVerifier.verify(signature, hash, publicKey)
 
-        // The signer may have taken long; a call cancelled meanwhile must not get a message to send
+        // A call cancelled on the way here does not ask the signer
         currentCoroutineContext().ensureActive()
+        val signature = signer.sign(hash.copyOf()).copyOf()
+        // The signer may have taken long; a call cancelled meanwhile gets no message to send, and
+        // is told so whatever the signer returned
+        currentCoroutineContext().ensureActive()
+
+        SignatureVerifier.verify(signature, hash, publicKey)
 
         return externalMessage(contract, seqno, transfer, signature)
     }

@@ -100,9 +100,9 @@ class SignerTest {
         return Pair(signature, signingMessage)
     }
 
-    private fun request(messages: Int = 2) = SendRequestEntity(
+    private fun request(messages: Int = 2, from: String? = null) = SendRequestEntity(
         data = JSONObject(
-            """{"valid_until":${FakeApi.NETWORK_TIME + 100},"messages":[""" +
+            """{${from?.let { "\"from\":\"$it\"," } ?: ""}"valid_until":${FakeApi.NETWORK_TIME + 100},"messages":[""" +
                     (1..messages).joinToString(",") {
                         """{"address":"${recipient.addrStd.toString(userFriendly = true)}","amount":"${1000 * it}"}"""
                     } + "]}"
@@ -397,6 +397,43 @@ class SignerTest {
         assertSame(TonKit.SignError.SignerMismatch, error)
         assertTrue(api.calls.isEmpty())
         assertTrue(signer.messages.isEmpty())
+    }
+
+    @Test
+    fun requestOfAnotherWalletIsNotSigned() = runBlocking {
+        val api = FakeApi()
+        val signer = signer()
+        val other = TonKit.address(otherPrivateKey.publicKey().key.toByteArray())
+
+        val error = runCatching { TransactionSigner(api).sign(request(from = other.toRaw()), signer) }.exceptionOrNull()
+
+        assertSame(TonKit.SignError.SignerMismatch, error)
+        assertTrue(api.calls.isEmpty())
+        assertTrue(signer.messages.isEmpty())
+
+        // The request of the signer's own wallet is signed as one that names no sender
+        assertEquals(
+            TransactionSigner(FakeApi()).sign(request(), signer()),
+            TransactionSigner(FakeApi()).sign(request(from = address.toRaw()), signer()),
+        )
+    }
+
+    @Test
+    fun aCallCancelledWhileTheSignerWorks_isToldSoWhateverTheSignerReturned() = runBlocking {
+        val api = FakeApi()
+        // Answers with something that is no signature, after its caller was cancelled
+        val signer = MockSigner(publicKey) {
+            currentCoroutineContext().cancel()
+            ByteArray(63)
+        }
+        val errors = mutableListOf<Throwable?>()
+
+        launch { errors += runCatching { sender(api).send(recipient, amount, "hello", signer) }.exceptionOrNull() }.join()
+        launch { errors += runCatching { TransactionSigner(api).sign(request(), signer) }.exceptionOrNull() }.join()
+
+        assertEquals(2, errors.size)
+        errors.forEach { assertTrue("$it", it is CancellationException) }
+        assertTrue(api.sent.isEmpty())
     }
 
     @Test

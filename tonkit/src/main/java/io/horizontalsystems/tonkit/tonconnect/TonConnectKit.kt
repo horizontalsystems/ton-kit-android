@@ -30,6 +30,7 @@ import io.horizontalsystems.tonkit.signer.SignatureVerifier
 import io.horizontalsystems.tonkit.tonconnect.event.EventHandlerSendTransaction
 import io.horizontalsystems.tonkit.tonconnect.event.TonConnectEventManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -194,7 +195,12 @@ class TonConnectKit(
         val timestamp = System.currentTimeMillis() / 1000L
         val hash = WalletProof.signingHash(address, payload, domain, timestamp)
 
+        // A cancelled connect asks the signer for no further proof, and is told it was cancelled
+        // whatever the signer returned
+        currentCoroutineContext().ensureActive()
         val signature = signer.sign(hash.copyOf()).copyOf()
+        currentCoroutineContext().ensureActive()
+
         SignatureVerifier.verify(signature, hash, publicKey)
 
         return DAppProofItemReplySuccess(proof = WalletProof.proof(timestamp, payload, domain, signature))
