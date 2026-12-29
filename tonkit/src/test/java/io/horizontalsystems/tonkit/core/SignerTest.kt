@@ -15,6 +15,7 @@ import com.tonapps.wallet.data.account.entities.WalletEntity
 import com.tonapps.wallet.data.core.entity.SendRequestEntity
 import io.horizontalsystems.tonkit.Address
 import io.horizontalsystems.tonkit.FriendlyAddress
+import io.horizontalsystems.tonkit.models.Network
 import io.horizontalsystems.tonkit.signer.SecretKeySigner
 import io.horizontalsystems.tonkit.signer.ISigner
 import io.horizontalsystems.tonkit.signer.SignatureVerifier
@@ -100,9 +101,9 @@ class SignerTest {
         return Pair(signature, signingMessage)
     }
 
-    private fun request(messages: Int = 2, from: String? = null) = SendRequestEntity(
+    private fun request(messages: Int = 2, from: String? = null, network: String? = null) = SendRequestEntity(
         data = JSONObject(
-            """{${from?.let { "\"from\":\"$it\"," } ?: ""}"valid_until":${FakeApi.NETWORK_TIME + 100},"messages":[""" +
+            """{${from?.let { "\"from\":\"$it\"," } ?: ""}${network?.let { "\"network\":\"$it\"," } ?: ""}"valid_until":${FakeApi.NETWORK_TIME + 100},"messages":[""" +
                     (1..messages).joinToString(",") {
                         """{"address":"${recipient.addrStd.toString(userFriendly = true)}","amount":"${1000 * it}"}"""
                     } + "]}"
@@ -434,6 +435,46 @@ class SignerTest {
         assertEquals(2, errors.size)
         errors.forEach { assertTrue("$it", it is CancellationException) }
         assertTrue(api.sent.isEmpty())
+    }
+
+    @Test
+    fun requestOfAnotherWalletIsNotPreviewed() = runBlocking {
+        val api = FakeApi()
+        val other = TonKit.address(otherPrivateKey.publicKey().key.toByteArray())
+        val request = request(from = other.toRaw())
+
+        val errors = listOf(
+            runCatching { TransactionSigner(api).getDetails(request, publicKey) }.exceptionOrNull(),
+            runCatching { TransactionSigner(api).getDetails(request, TonWallet.PublicKey(publicKey)) }.exceptionOrNull(),
+        )
+
+        errors.forEach { assertSame(TonKit.SignError.SignerMismatch, it) }
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
+    fun requestOfAnotherNetworkIsRefused() {
+        fun error(network: String?, kit: Network) =
+            runCatching { TransactionSigner.requireNetwork(request(network = network), kit) }.exceptionOrNull()
+
+        assertSame(TonKit.SignError.NetworkMismatch, error("-3", Network.MainNet))
+        assertSame(TonKit.SignError.NetworkMismatch, error("-239", Network.TestNet))
+        assertEquals(null, error("-239", Network.MainNet))
+        assertEquals(null, error("-3", Network.TestNet))
+        // A request that names no network is for the network of the wallet
+        assertEquals(null, error(null, Network.MainNet))
+        assertEquals(null, error(null, Network.TestNet))
+    }
+
+    @Test
+    fun signErrorsAreCaughtAsExceptions() {
+        val caught = try {
+            throw TonKit.SignError.InvalidSignature
+        } catch (e: Exception) {
+            e
+        }
+
+        assertSame(TonKit.SignError.InvalidSignature, caught)
     }
 
     @Test

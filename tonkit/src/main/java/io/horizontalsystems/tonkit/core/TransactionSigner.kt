@@ -9,7 +9,9 @@ import com.tonapps.wallet.data.account.entities.WalletEntity
 import com.tonapps.wallet.data.core.entity.SendRequestEntity
 import io.horizontalsystems.tonkit.Address
 import io.horizontalsystems.tonkit.api.IApi
+import com.tonapps.blockchain.ton.TonNetwork
 import io.horizontalsystems.tonkit.models.Event
+import io.horizontalsystems.tonkit.models.Network
 import io.horizontalsystems.tonkit.signer.ISigner
 import io.horizontalsystems.tonkit.signer.SecretKeySigner
 import io.horizontalsystems.tonkit.signer.SignatureVerifier
@@ -51,9 +53,7 @@ class TransactionSigner(private val api: IApi) {
         if (address != null && TonKit.address(publicKey) != address) throw TonKit.SignError.SignerMismatch
 
         val walletEntity = walletEntity(PublicKeyEd25519(publicKey))
-        // A request that names its sender is signed only for that wallet
-        val from = request.fromAccountId
-        if (from != null && !from.equals(walletEntity.accountId, ignoreCase = true)) throw TonKit.SignError.SignerMismatch
+        requireSender(request, walletEntity)
 
         val seqno = api.getAccountSeqno(walletEntity.accountId)
         val data = messageBody(
@@ -85,7 +85,30 @@ class TransactionSigner(private val api: IApi) {
         label = Wallet.Label("", "", 0)
     )
 
+    companion object {
+        // A request that names its network is signed only for that network; one that names none
+        // is taken to be for the network of the wallet
+        internal fun requireNetwork(request: SendRequestEntity, network: Network) {
+            if (!request.data.has("network")) return
+
+            val requested = when (request.network) {
+                TonNetwork.MAINNET -> Network.MainNet
+                TonNetwork.TESTNET -> Network.TestNet
+            }
+            if (requested != network) throw TonKit.SignError.NetworkMismatch
+        }
+    }
+
+    // A request that names its sender is previewed and signed only for that wallet, so that a
+    // preview is never shown for a request the signing then refuses
+    private fun requireSender(request: SendRequestEntity, wallet: WalletEntity) {
+        val from = request.fromAccountId
+        if (from != null && !from.equals(wallet.accountId, ignoreCase = true)) throw TonKit.SignError.SignerMismatch
+    }
+
     private suspend fun emulate(request: SendRequestEntity, wallet: WalletEntity): Event {
+        requireSender(request, wallet)
+
         val seqno = api.getAccountSeqno(wallet.accountId)
         val data = messageBody(
             wallet,

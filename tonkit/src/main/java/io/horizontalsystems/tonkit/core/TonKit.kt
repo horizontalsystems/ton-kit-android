@@ -107,6 +107,8 @@ class TonKit(
     }
 
     suspend fun estimateFee(boc: String): BigInteger {
+        requireKey()
+
         return transactionSender.estimateFee(boc)
     }
 
@@ -171,8 +173,18 @@ class TonKit(
     }
 
     suspend fun send(boc: String) {
+        requireKey()
+
         transactionSender.send(boc)
     }
+
+    // A wallet known by its address alone neither sends nor estimates a ready-made message, as
+    // before; one that has a public key does, its messages being signed outside the kit.
+    private fun requireKey() {
+        if (tonWallet.publicKey == null) throw WalletError.WatchOnly
+    }
+
+    private fun requireNetwork(request: SendRequestEntity) = TransactionSigner.requireNetwork(request, network)
 
     fun startListener() {
         apiListener.start(address = address)
@@ -201,6 +213,8 @@ class TonKit(
      * sends do. The signer must be the signer of this wallet.
      */
     suspend fun sign(request: SendRequestEntity, signer: ISigner): String {
+        requireNetwork(request)
+
         return transactionSigner.sign(request, signer, address)
     }
 
@@ -208,6 +222,7 @@ class TonKit(
     @Deprecated("Use sign(request, signer) with an ISigner, so that the private key stays outside the kit")
     suspend fun sign(request: SendRequestEntity): String {
         val tonWallet = tonWallet as? TonWallet.FullAccess ?: throw WalletError.WatchOnly
+        requireNetwork(request)
 
         return transactionSigner.sign(request, tonWallet)
     }
@@ -233,7 +248,9 @@ class TonKit(
         data object WatchOnly : WalletError()
     }
 
-    sealed class SignError : Error() {
+    // An Exception, unlike the errors above: a refused signer or signature is something a caller
+    // recovers from, and its `catch (e: Exception)` must see it as it sees the signer's own errors
+    sealed class SignError : Exception() {
         /** The signer's public key is not a 32-byte ed25519 key. */
         data object InvalidPublicKey : SignError()
 
@@ -243,8 +260,11 @@ class TonKit(
         /** The signature is not valid for the signer's public key and the bytes it was asked to sign. */
         data object InvalidSignature : SignError()
 
-        /** The signer's public key is not the key of this wallet. */
+        /** The signer's public key is not the key of this wallet, or the request names another wallet as its sender. */
         data object SignerMismatch : SignError()
+
+        /** The request names another network than this wallet's. */
+        data object NetworkMismatch : SignError()
     }
 
 //    enum SendAmount {
