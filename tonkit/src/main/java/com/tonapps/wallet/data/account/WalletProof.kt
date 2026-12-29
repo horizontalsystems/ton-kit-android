@@ -32,12 +32,31 @@ object WalletProof {
         domain: ProofDomainEntity,
     ): ProofEntity {
         val timestamp = System.currentTimeMillis() / 1000L
+        val signature = secretKey.sign(signingHash(address, payload, domain, timestamp))
+
+        return proof(timestamp, payload, domain, signature)
+    }
+
+    /** The 32 bytes the wallet's key signs for a proof made at [timestamp]. */
+    fun signingHash(
+        address: AddrStd,
+        payload: String,
+        domain: ProofDomainEntity,
+        timestamp: Long,
+    ): ByteArray {
         val message = createMessage(timestamp, payload.toByteArray(), domain, address)
         val signatureMessage = sha256(message)
 
-        val body = sha256(prefixMessage + signatureMessage)
-        val signature = secretKey.sign(body)
+        return sha256(prefixMessage + signatureMessage)
+    }
 
+    /** The proof around a signature of [signingHash] for the same arguments. */
+    fun proof(
+        timestamp: Long,
+        payload: String,
+        domain: ProofDomainEntity,
+        signature: ByteArray,
+    ): ProofEntity {
         return ProofEntity(
             timestamp = timestamp,
             domain = domain,

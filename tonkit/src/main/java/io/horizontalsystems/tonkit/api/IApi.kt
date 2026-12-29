@@ -6,6 +6,7 @@ import io.horizontalsystems.tonkit.models.Event
 import io.horizontalsystems.tonkit.models.Jetton
 import io.horizontalsystems.tonkit.models.JettonBalance
 import io.tonapi.models.EmulateMessageToWalletRequestParamsInner
+import io.tonapi.models.MessageConsequences
 import java.math.BigInteger
 
 interface IApi {
@@ -23,4 +24,5 @@ interface IApi {
     suspend fun estimateFee(boc: String, params: List<EmulateMessageToWalletRequestParamsInner>?): BigInteger
     suspend fun send(boc: String)
     suspend fun getAccountSeqno(address: String): Int
+    suspend fun emulate(boc: String, testnet: Boolean): MessageConsequences
 }

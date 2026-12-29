@@ -1,6 +1,8 @@
 package io.horizontalsystems.tonkit.core
 
 import android.content.Context
+import com.tonapps.blockchain.ton.contract.BaseWalletContract
+import com.tonapps.blockchain.ton.contract.WalletV4R2Contract
 import com.tonapps.wallet.data.core.entity.SendRequestEntity
 import io.horizontalsystems.tonkit.Address
 import io.horizontalsystems.tonkit.FriendlyAddress
@@ -12,6 +14,9 @@ import io.horizontalsystems.tonkit.models.Jetton
 import io.horizontalsystems.tonkit.models.Network
 import io.horizontalsystems.tonkit.models.TagQuery
 import io.horizontalsystems.tonkit.models.TagToken
+import io.horizontalsystems.tonkit.signer.ISigner
+import io.horizontalsystems.tonkit.signer.SecretKeySigner
+import io.horizontalsystems.tonkit.signer.SignatureVerifier
 import io.horizontalsystems.tonkit.storage.KitDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +29,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import okhttp3.logging.HttpLoggingInterceptor.Level
+import org.ton.api.pub.PublicKeyEd25519
 import java.math.BigInteger
 
 class TonKit(
@@ -32,7 +38,7 @@ class TonKit(
     private val accountManager: AccountManager,
     private val jettonManager: JettonManager,
     private val eventManager: EventManager,
-    private val transactionSender: TransactionSender?,
+    private val transactionSender: TransactionSender,
     val network: Network,
     private val transactionSigner: TransactionSigner,
     private val tonWallet: TonWallet,
@@ -101,8 +107,7 @@ class TonKit(
     }
 
     suspend fun estimateFee(boc: String): BigInteger {
-        return transactionSender?.estimateFee(boc)
-            ?: throw WalletError.WatchOnly
+        return transactionSender.estimateFee(boc)
     }
 
     suspend fun estimateFee(
@@ -110,8 +115,7 @@ class TonKit(
         amount: SendAmount,
         comment: String?,
     ): BigInteger {
-        return transactionSender?.estimateFee(recipient, amount, comment)
-            ?: throw WalletError.WatchOnly
+        return transactionSender.estimateFee(recipient, amount, comment)
     }
 
     suspend fun estimateFee(
@@ -120,26 +124,54 @@ class TonKit(
         amount: BigInteger,
         comment: String?,
     ): BigInteger {
-        return transactionSender?.estimateFee(jettonWallet, recipient, amount, comment)
-            ?: throw WalletError.WatchOnly
+        return transactionSender.estimateFee(jettonWallet, recipient, amount, comment)
     }
 
+    /**
+     * Sends TON signed by [signer], which must be the signer of this wallet. The kit builds the
+     * message; the signer receives the 32-byte hash of the wallet's signing message, and its
+     * 64-byte signature is verified against its public key before anything is sent. Failures
+     * throw [SignError]; an exception of the signer is rethrown unchanged.
+     */
+    suspend fun send(
+        recipient: FriendlyAddress,
+        amount: SendAmount,
+        comment: String?,
+        signer: ISigner,
+    ) {
+        transactionSender.send(recipient, amount, comment, signer)
+    }
+
+    /** Sends a jetton signed by [signer], as the TON send does. */
+    suspend fun send(
+        jettonWallet: Address,
+        recipient: FriendlyAddress,
+        amount: BigInteger,
+        comment: String?,
+        signer: ISigner,
+    ) {
+        transactionSender.send(jettonWallet, recipient, amount, comment, signer)
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Use send(recipient, amount, comment, signer) with an ISigner, so that the private key stays outside the kit")
     suspend fun send(recipient: FriendlyAddress, amount: SendAmount, comment: String?) {
-        transactionSender?.send(recipient, amount, comment) ?: throw WalletError.WatchOnly
+        transactionSender.send(recipient, amount, comment)
     }
 
+    @Suppress("DEPRECATION")
+    @Deprecated("Use send(jettonWallet, recipient, amount, comment, signer) with an ISigner, so that the private key stays outside the kit")
     suspend fun send(
         jettonWallet: Address,
         recipient: FriendlyAddress,
         amount: BigInteger,
         comment: String?,
     ) {
-        transactionSender?.send(jettonWallet, recipient, amount, comment)
-            ?: throw WalletError.WatchOnly
+        transactionSender.send(jettonWallet, recipient, amount, comment)
     }
 
     suspend fun send(boc: String) {
-        transactionSender?.send(boc) ?: throw WalletError.WatchOnly
+        transactionSender.send(boc)
     }
 
     fun startListener() {
@@ -164,15 +196,23 @@ class TonKit(
         ).awaitAll()
     }
 
+    /**
+     * Builds the external message of a TonConnect request and has [signer] sign it, as the
+     * sends do. The signer must be the signer of this wallet.
+     */
+    suspend fun sign(request: SendRequestEntity, signer: ISigner): String {
+        return transactionSigner.sign(request, signer, address)
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Use sign(request, signer) with an ISigner, so that the private key stays outside the kit")
     suspend fun sign(request: SendRequestEntity): String {
-        check(tonWallet is TonWallet.FullAccess)
+        val tonWallet = tonWallet as? TonWallet.FullAccess ?: throw WalletError.WatchOnly
 
         return transactionSigner.sign(request, tonWallet)
     }
 
     suspend fun getDetails(request: SendRequestEntity): Event {
-        check(tonWallet is TonWallet.FullAccess)
-
         return transactionSigner.getDetails(request, tonWallet)
     }
 
@@ -189,7 +229,22 @@ class TonKit(
     }
 
     sealed class WalletError : Error() {
+        /** The wallet has no key for this: no public key to build with, or no private key to sign with. */
         data object WatchOnly : WalletError()
+    }
+
+    sealed class SignError : Error() {
+        /** The signer's public key is not a 32-byte ed25519 key. */
+        data object InvalidPublicKey : SignError()
+
+        /** The signer returned something other than 64 bytes. */
+        data object InvalidSignatureLength : SignError()
+
+        /** The signature is not valid for the signer's public key and the bytes it was asked to sign. */
+        data object InvalidSignature : SignError()
+
+        /** The signer's public key is not the key of this wallet. */
+        data object SignerMismatch : SignError()
     }
 
 //    enum SendAmount {
@@ -245,13 +300,12 @@ class TonKit(
             val jettonManager = JettonManager(address, api, database.jettonDao())
             val eventManager = EventManager(address, api, database.eventDao())
 
-            val transactionSender = when (tonWallet) {
-                is TonWallet.FullAccess -> {
-                    TransactionSender(api, address, tonWallet.privateKey)
-                }
-
-                is TonWallet.WatchOnly -> null
-            }
+            val transactionSender = TransactionSender(
+                api = api,
+                sender = address,
+                publicKey = tonWallet.publicKey,
+                signer = (tonWallet as? TonWallet.FullAccess)?.let { SecretKeySigner(it.privateKey) },
+            )
 
             val apiListener = TonApiListener(network, client)
 
@@ -274,6 +328,17 @@ class TonKit(
 
         suspend fun getJetton(network: Network, address: Address, apiKey: String? = null): Jetton {
             return getTonApi(network, apiKey).getJettonInfo(address)
+        }
+
+        /** The V4R2 wallet contract of an ed25519 public key (32 bytes). */
+        fun contract(publicKey: ByteArray): BaseWalletContract {
+            SignatureVerifier.validate(publicKey)
+            return WalletV4R2Contract(publicKey = PublicKeyEd25519(publicKey.copyOf()))
+        }
+
+        /** The address of the V4R2 wallet of an ed25519 public key (32 bytes). */
+        fun address(publicKey: ByteArray): Address {
+            return Address(contract(publicKey).address)
         }
 
         fun validateAddress(address: String) {

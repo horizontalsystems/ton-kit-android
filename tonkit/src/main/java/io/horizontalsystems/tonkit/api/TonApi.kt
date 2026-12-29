@@ -108,7 +108,7 @@ class TonApi(network: Network, okHttpClient: OkHttpClient) : IApi {
         blockchainApi.sendBlockchainMessage(request)
     }
 
-    suspend fun emulate(
+    override suspend fun emulate(
         boc: String,
         testnet: Boolean,
     ): MessageConsequences = withContext(Dispatchers.IO) {

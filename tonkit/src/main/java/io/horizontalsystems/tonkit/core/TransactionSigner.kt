@@ -7,72 +7,93 @@ import com.tonapps.wallet.data.account.Wallet
 import com.tonapps.wallet.data.account.entities.MessageBodyEntity
 import com.tonapps.wallet.data.account.entities.WalletEntity
 import com.tonapps.wallet.data.core.entity.SendRequestEntity
-import io.horizontalsystems.tonkit.api.TonApi
+import io.horizontalsystems.tonkit.Address
+import io.horizontalsystems.tonkit.api.IApi
 import io.horizontalsystems.tonkit.models.Event
-import org.ton.api.pk.PrivateKeyEd25519
-import org.ton.cell.Cell
+import io.horizontalsystems.tonkit.signer.ISigner
+import io.horizontalsystems.tonkit.signer.SecretKeySigner
+import io.horizontalsystems.tonkit.signer.SignatureVerifier
+import org.ton.api.pub.PublicKeyEd25519
 import org.ton.contract.wallet.WalletTransfer
 import kotlin.math.min
 
-class TransactionSigner(private val api: TonApi) {
+class TransactionSigner(private val api: IApi) {
 
-    suspend fun getDetails(request: SendRequestEntity, tonWallet: TonWallet.FullAccess): Event {
-        val publicKey = tonWallet.privateKey.publicKey()
-        val walletEntity = WalletEntity(
-            id = "id",
-            publicKey = publicKey,
-            type = Wallet.Type.Default,
-            version = WalletVersion.V4R2,
-            label = Wallet.Label("", "", 0)
-        )
+    /** What the request would do, emulated for [tonWallet]: its public key is enough. */
+    suspend fun getDetails(request: SendRequestEntity, tonWallet: TonWallet): Event {
+        val publicKey = tonWallet.publicKey ?: throw TonKit.WalletError.WatchOnly
 
-        return emulate(request, walletEntity)
+        return emulate(request, walletEntity(publicKey))
     }
 
-    suspend fun sign(request: SendRequestEntity, tonWallet: TonWallet.FullAccess): String {
-        val privateKey = tonWallet.privateKey
-        val walletEntity = WalletEntity(
-            id = "id",
-            publicKey = privateKey.publicKey(),
-            type = Wallet.Type.Default,
-            version = WalletVersion.V4R2,
-            label = Wallet.Label("", "", 0)
-        )
+    /** What the request would do, emulated for the V4R2 wallet of a 32-byte ed25519 public key. */
+    suspend fun getDetails(request: SendRequestEntity, publicKey: ByteArray): Event {
+        SignatureVerifier.validate(publicKey)
+
+        return emulate(request, walletEntity(PublicKeyEd25519(publicKey.copyOf())))
+    }
+
+    /**
+     * Builds the external message of the request for the V4R2 wallet of the signer's public key
+     * and has [signer] sign it. The signer receives the 32-byte hash of the wallet's signing
+     * message; its 64-byte signature is verified against its public key before the message is
+     * returned.
+     */
+    suspend fun sign(request: SendRequestEntity, signer: ISigner): String {
+        return sign(request, signer, null)
+    }
+
+    // The signer's key is read once: the key checked against [address] is the key the wallet is
+    // built for and the signature is verified with. A null [address] accepts any signer.
+    internal suspend fun sign(request: SendRequestEntity, signer: ISigner, address: Address?): String {
+        val publicKey = signer.publicKey.copyOf()
+        SignatureVerifier.validate(publicKey)
+        if (address != null && TonKit.address(publicKey) != address) throw TonKit.SignError.SignerMismatch
+
+        val walletEntity = walletEntity(PublicKeyEd25519(publicKey))
 
         val seqno = api.getAccountSeqno(walletEntity.accountId)
-        val message = createSignedMessage(
+        val data = messageBody(
             walletEntity,
             seqno,
-            privateKey,
             getSafeValidUntil(request.validUntil),
             request.transfers
+        )
+        val message = ExternalMessageTransferBuilder.externalMessage(
+            contract = walletEntity.contract,
+            seqno = data.seqno,
+            transfer = data.body,
+            signer = signer,
+            publicKey = publicKey
         )
         return message.base64()
     }
 
+    @Deprecated("Use sign(request, signer) with an ISigner, so that the private key stays outside the kit")
+    suspend fun sign(request: SendRequestEntity, tonWallet: TonWallet.FullAccess): String {
+        return sign(request, SecretKeySigner(tonWallet.privateKey))
+    }
+
+    private fun walletEntity(publicKey: PublicKeyEd25519) = WalletEntity(
+        id = "id",
+        publicKey = publicKey,
+        type = Wallet.Type.Default,
+        version = WalletVersion.V4R2,
+        label = Wallet.Label("", "", 0)
+    )
+
     private suspend fun emulate(request: SendRequestEntity, wallet: WalletEntity): Event {
         val seqno = api.getAccountSeqno(wallet.accountId)
-        val cell = createSignedMessage(
+        val data = messageBody(
             wallet,
             seqno,
-            EmptyPrivateKeyEd25519,
             getSafeValidUntil(request.validUntil),
             request.transfers
         )
+        val cell = wallet.sign(EmptyPrivateKeyEd25519, data.seqno, data.body)
 
-        val emulated = api.emulate(cell, wallet.testnet)
+        val emulated = api.emulate(cell.base64(), wallet.testnet)
         return Event.fromApi(emulated.event)
-    }
-
-    private fun createSignedMessage(
-        wallet: WalletEntity,
-        seqno: Int,
-        privateKeyEd25519: PrivateKeyEd25519,
-        validUntil: Long,
-        transfers: List<WalletTransfer>,
-    ): Cell {
-        val data = messageBody(wallet, seqno, validUntil, transfers)
-        return wallet.sign(privateKeyEd25519, data.seqno, data.body)
     }
 
     private fun messageBody(
